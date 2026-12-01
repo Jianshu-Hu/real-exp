@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ if str(LOCAL_LEROBOT_SRC) not in sys.path:
     sys.path.insert(0, str(LOCAL_LEROBOT_SRC))
 
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
+from lerobot.datasets.utils import DEFAULT_IMAGE_PATH
 
 from utils.dataset_stats import ensure_dataset_stats, normalize_episode_metadata
 from utils.fr3_kinematics import (
@@ -511,6 +513,25 @@ def make_dataset(
     return dataset, camera_names, False
 
 
+def discard_episode(dataset: LeRobotDataset) -> None:
+    episode_index = dataset.meta.total_episodes
+    # Wait for any pending image writes and clear the state and action buffer.
+    dataset.clear_episode_buffer()
+
+    # LeRobot also stages PNGs for video features before encoding them.
+    images_root = (dataset.root / "images").resolve()
+    for camera_key in dataset.meta.video_keys:
+        image_path = DEFAULT_IMAGE_PATH.format(
+            image_key=camera_key, episode_index=episode_index, frame_index=0
+        )
+        episode_dir = (dataset.root / image_path).parent
+        if episode_dir.is_dir():
+            resolved_dir = episode_dir.resolve()
+            if resolved_dir == images_root or not resolved_dir.is_relative_to(images_root):
+                raise ValueError(f"Video cache directory is outside the dataset image cache: {episode_dir}")
+            shutil.rmtree(episode_dir)
+
+
 def packet_to_frame(packet: dict[str, Any], camera_names: list[str], task_name: str) -> dict[str, Any]:
     trajectory_config = trajectory_config_from_packet(packet)
     gripper_indices = trajectory_gripper_indices(trajectory_config)
@@ -713,7 +734,7 @@ def main() -> None:
                             )
                             continue
                         if dataset is not None and dataset.has_pending_frames():
-                            dataset.clear_episode_buffer()
+                            discard_episode(dataset)
                         pending_packet = None
                         recording_active = True
                         print("Recording started.")
@@ -732,7 +753,7 @@ def main() -> None:
                         recording_active = False
                         pending_packet = None
                         if dataset is not None and dataset.has_pending_frames():
-                            dataset.clear_episode_buffer()
+                            discard_episode(dataset)
                             print("Current episode discarded.")
                         else:
                             print("No buffered episode to discard.")
